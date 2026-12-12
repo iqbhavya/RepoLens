@@ -1,23 +1,18 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  ShieldCheck,
-  ShieldAlert,
-  Search,
-  GitFork,
-  Star,
-  Cpu,
-  MessageSquare,
-  FileText,
-  Network,
-  Send,
-  Loader2,
+  ScanSearch,
+  GitBranch,
   ExternalLink,
   AlertOctagon,
-  Sparkles,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Check,
+  Send,
+  Loader2,
 } from "lucide-react";
 import KnowledgeGraph from "@/components/KnowledgeGraph";
 import MarkdownView from "@/components/MarkdownView";
@@ -27,78 +22,83 @@ const EXAMPLE_REPOS = [
   "expressjs/express",
   "pallets/flask",
   "fastapi/fastapi",
-  "vercel/next.js",
+  "iqbhavya/ContriFlow",
 ];
 
 const QUICK_PROMPTS = [
-  "What are the biggest security risks in this repo?",
-  "Explain the architecture and main entrypoints.",
-  "How do the core modules depend on each other?",
-  "How should we fix the highest-severity finding?",
+  "How does auth work?",
+  "Where are API routes defined?",
+  "What's the biggest security risk?",
 ];
 
-const SEVERITY_STYLES: Record<Severity, string> = {
-  critical: "bg-rose-500/15 text-rose-300 border-rose-500/40",
-  high: "bg-orange-500/15 text-orange-300 border-orange-500/40",
-  medium: "bg-amber-500/15 text-amber-300 border-amber-500/40",
-  low: "bg-sky-500/15 text-sky-300 border-sky-500/40",
-  info: "bg-slate-500/15 text-slate-300 border-slate-500/40",
+const LOADING_STAGES = [
+  "Fetching repository tree…",
+  "Scanning for vulnerabilities…",
+  "Building knowledge graph…",
+  "Querying Prune…",
+];
+
+const SEVERITY_CONFIG: Record<
+  Severity,
+  { text: string; dot: string; borderLeft: string }
+> = {
+  critical: {
+    text: "text-[#F87171]",
+    dot: "bg-[#F87171]",
+    borderLeft: "border-l-2 border-l-[#F87171]",
+  },
+  high: {
+    text: "text-[#FB923C]",
+    dot: "bg-[#FB923C]",
+    borderLeft: "border-l-2 border-l-[#FB923C]",
+  },
+  medium: {
+    text: "text-[#FACC15]",
+    dot: "bg-[#FACC15]",
+    borderLeft: "border-l-2 border-l-[#FACC15]",
+  },
+  low: {
+    text: "text-[#A1A1AA]",
+    dot: "bg-[#A1A1AA]",
+    borderLeft: "border-l-2 border-l-[#A1A1AA]",
+  },
+  info: {
+    text: "text-[#71717A]",
+    dot: "bg-[#71717A]",
+    borderLeft: "border-l-2 border-l-[#71717A]",
+  },
 };
 
 type ActiveTab = "graph" | "security" | "wiki" | "chat";
 
-function SecurityGauge({ score }: { score: number }) {
-  const radius = 26;
-  const circumference = 2 * Math.PI * radius;
-  const offset = circumference - (score / 100) * circumference;
-  const stroke =
-    score >= 80 ? "#34d399" : score >= 55 ? "#fbbf24" : "#fb7185";
-
-  return (
-    <div className="relative h-16 w-16 shrink-0 flex items-center justify-center">
-      <svg className="h-16 w-16 -rotate-90" viewBox="0 0 64 64">
-        <circle
-          cx="32"
-          cy="32"
-          r={radius}
-          fill="none"
-          stroke="#1e293b"
-          strokeWidth="6"
-        />
-        <circle
-          cx="32"
-          cy="32"
-          r={radius}
-          fill="none"
-          stroke={stroke}
-          strokeWidth="6"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={offset}
-          className="transition-all duration-700"
-        />
-      </svg>
-      <span className="absolute text-sm font-bold text-white tabular-nums">
-        {score}
-      </span>
-    </div>
-  );
-}
-
 export default function HomePage() {
   const [repoInput, setRepoInput] = useState("expressjs/express");
-
   const [loading, setLoading] = useState(false);
+  const [loadingStageIdx, setLoadingStageIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<RepoAnalysis | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("graph");
 
   const [severityFilter, setSeverityFilter] = useState<Severity | "all">("all");
+  const [expandedFindings, setExpandedFindings] = useState<Set<string>>(
+    () => new Set()
+  );
   const [copiedFindingId, setCopiedFindingId] = useState<string | null>(null);
 
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
+
+  useEffect(() => {
+    if (!loading) {
+      setLoadingStageIdx(0);
+      return;
+    }
+    const interval = setInterval(() => {
+      setLoadingStageIdx((prev) => (prev + 1) % LOADING_STAGES.length);
+    }, 1500);
+    return () => clearInterval(interval);
+  }, [loading]);
 
   const severityCounts = useMemo(() => {
     const counts: Record<Severity, number> = {
@@ -123,7 +123,7 @@ export default function HomePage() {
 
   async function handleAnalyze(targetRepo?: string) {
     const query = (targetRepo ?? repoInput).trim();
-    if (!query) return;
+    if (!query || loading) return;
 
     setLoading(true);
     setError(null);
@@ -131,9 +131,7 @@ export default function HomePage() {
       const res = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          repoUrl: query,
-        }),
+        body: JSON.stringify({ repoUrl: query }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -141,15 +139,18 @@ export default function HomePage() {
       }
       setAnalysis(data);
       setSeverityFilter("all");
+      setExpandedFindings(new Set());
       setChatMessages([
         {
           role: "assistant",
-          content: `Analyzed **${data.metadata.fullName}** (${data.totalFilesScanned} prioritized files, ${data.findings.length} security finding(s)). Ask me anything about its architecture, dependencies, or vulnerabilities.`,
+          content: `Analyzed \`${data.metadata.fullName}\` (${data.totalFilesScanned} files, ${data.findings.length} finding(s)). Ask about architecture, auth, API routes, or vulnerabilities.`,
         },
       ]);
       setActiveTab("graph");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to analyze repository.");
+      setError(
+        err instanceof Error ? err.message : "Failed to analyze repository."
+      );
     } finally {
       setLoading(false);
     }
@@ -211,6 +212,15 @@ export default function HomePage() {
     }
   }
 
+  function toggleFinding(id: string) {
+    setExpandedFindings((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   async function handleCopyFix(id: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -221,279 +231,288 @@ export default function HomePage() {
     }
   }
 
-  return (
-    <div className="min-h-screen bg-[#060913] text-slate-100 relative overflow-x-hidden">
-      {/* Ambient Background Glows */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -top-40 left-1/4 h-96 w-96 rounded-full bg-indigo-600/15 blur-3xl" />
-        <div className="absolute top-1/3 -right-32 h-80 w-80 rounded-full bg-sky-500/10 blur-3xl" />
-      </div>
+  const scoreColor =
+    analysis && analysis.securityScore >= 80
+      ? "bg-[#A3E635]"
+      : analysis && analysis.securityScore >= 55
+      ? "bg-[#FACC15]"
+      : "bg-[#F87171]";
 
-      {/* Header */}
-      <header className="border-b border-slate-800/80 bg-[#060913]/85 backdrop-blur-md sticky top-0 z-20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+  return (
+    <div className="min-h-screen flex flex-col bg-[#0A0A0B] text-[#FAFAFA]">
+      {/* Slim Sticky Header (56px) */}
+      <header className="sticky top-0 z-30 h-14 border-b border-white/8 bg-[#0A0A0B]/95 backdrop-blur-sm shadow-[0_1px_12px_rgba(0,0,0,0.45)]">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="h-7 w-7 rounded-[6px] bg-[#A3E635] text-[#0A0A0B] flex items-center justify-center shrink-0">
+              <ScanSearch className="w-4 h-4 stroke-[2.25]" />
+            </div>
+            <span className="font-semibold text-base tracking-tight text-[#FAFAFA]">
+              RepoLens
+            </span>
+          </div>
+
           <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-indigo-500/30 to-sky-500/20 border border-indigo-400/40 flex items-center justify-center shadow-inner">
-              <ShieldCheck className="w-5 h-5 text-indigo-300" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-base tracking-tight text-white">
-                  RepoLens
-                </span>
-                <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                  Knowledge Graph · CWE Scanner · Prune AI
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                Repository Knowledge Graph &amp; AI Security Auditor
-              </p>
-            </div>
+            <span className="text-xs font-mono text-[#71717A]">
+              HackOdisha 6.0
+            </span>
+            {analysis && (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-[6px] border border-white/8 bg-[#111113] px-2.5 py-1 text-xs font-mono text-[#A1A1AA]"
+                title={
+                  analysis.pruneUsed
+                    ? `Prune active (${analysis.pruneModel})`
+                    : "Static mode — Prune key not configured on server"
+                }
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    analysis.pruneUsed ? "bg-[#A3E635]" : "bg-[#71717A]"
+                  }`}
+                />
+                {analysis.pruneUsed ? "PRUNE LIVE" : "STATIC MODE"}
+              </span>
+            )}
           </div>
         </div>
       </header>
 
-      <main className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        {/* Hero / Search */}
-        <section className="rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-900/90 via-slate-950/95 to-indigo-950/40 p-6 sm:p-8 shadow-2xl shadow-black/40">
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-300 mb-3">
-            <Sparkles className="w-3.5 h-3.5" />
-            HackOdisha 6.0 · Instant Codebase Intelligence
-          </div>
-          <h1 className="text-2xl sm:text-4xl font-bold text-white tracking-tight">
-            Turn any GitHub repo into a Knowledge Graph &amp; Security Audit
-          </h1>
-          <p className="text-sm sm:text-base text-slate-300 mt-2 max-w-2xl leading-relaxed">
-            Map module dependencies as an interactive Knowledge Graph, detect
-            high-risk vulnerabilities (secrets, XSS, SQLi, command injection),
-            and chat with your codebase via the Prune AI Gateway.
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+        {/* Compact Left-Aligned Hero + Command Bar */}
+        <section className="max-w-3xl space-y-4">
+          <p className="text-[11px] font-mono uppercase tracking-widest text-[#71717A]">
+            REPOSITORY INTELLIGENCE
           </p>
 
+          <h1
+            className={`font-semibold tracking-tight text-[#FAFAFA] transition-all ${
+              analysis
+                ? "text-2xl sm:text-3xl"
+                : "text-4xl sm:text-[44px] sm:leading-[1.1]"
+            }`}
+          >
+            Understand any codebase. Find its risks.
+          </h1>
+
+          {!analysis && (
+            <p className="text-sm sm:text-base text-[#A1A1AA] leading-relaxed">
+              Map module dependencies, scan for CWE vulnerabilities, and query
+              public GitHub repositories through the Prune AI gateway.
+            </p>
+          )}
+
+          {/* Command Bar Input */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               handleAnalyze();
             }}
-            className="mt-6 flex flex-col sm:flex-row gap-2.5"
+            className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-[8px] border border-white/8 hover:border-white/14 focus-within:border-[#A3E635] focus-within:ring-1 focus-within:ring-[#A3E635] bg-[#111113] p-1.5 transition"
           >
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <div className="flex items-center gap-2.5 flex-1 px-2.5">
+              <GitBranch className="w-4 h-4 text-[#71717A] shrink-0" />
               <input
                 type="text"
                 value={repoInput}
                 onChange={(e) => setRepoInput(e.target.value)}
                 placeholder="owner/repo or https://github.com/owner/repo"
-                className="w-full rounded-xl border border-slate-700/90 bg-slate-950/90 pl-10 pr-4 py-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/40"
+                aria-label="GitHub repository"
+                className="w-full bg-transparent py-2 text-sm font-mono text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none"
               />
             </div>
             <button
               type="submit"
-              disabled={loading}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 disabled:opacity-60 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 transition cursor-pointer"
+              disabled={loading || !repoInput.trim()}
+              className="inline-flex items-center justify-center gap-2 rounded-[6px] bg-[#A3E635] hover:bg-[#bef264] active:bg-[#84cc16] disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2 text-sm font-semibold text-[#0A0A0B] focus:outline-none focus:ring-2 focus:ring-[#A3E635] focus:ring-offset-2 focus:ring-offset-[#111113] transition cursor-pointer shrink-0"
             >
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Scanning Repo…
+                  Analyzing
                 </>
               ) : (
-                "Analyze Repository"
+                "Analyze"
               )}
             </button>
           </form>
 
-          <div className="mt-3.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <span>Quick try:</span>
+          {/* Example Repo Links */}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-[#71717A]">
+            <span>Try:</span>
             {EXAMPLE_REPOS.map((repo) => (
               <button
                 key={repo}
                 type="button"
+                disabled={loading}
                 onClick={() => {
                   setRepoInput(repo);
                   handleAnalyze(repo);
                 }}
-                className="rounded-lg border border-slate-800 bg-slate-900/80 hover:bg-slate-800 hover:border-slate-700 px-2.5 py-1 text-slate-300 transition font-mono text-[11px]"
+                className="text-[#A1A1AA] hover:text-[#A3E635] underline decoration-white/15 underline-offset-4 hover:decoration-[#A3E635] focus:outline-none focus:text-[#A3E635] disabled:opacity-50 transition cursor-pointer"
               >
                 {repo}
               </button>
             ))}
           </div>
 
+          {/* Thin Stats Strip */}
+          {!analysis && !loading && (
+            <div className="pt-2 border-t border-white/8 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-[#71717A]">
+              <span>40 files analyzed</span>
+              <span className="text-white/15">·</span>
+              <span>7 CWE rules</span>
+              <span className="text-white/15">·</span>
+              <span>Prune AI gateway</span>
+            </div>
+          )}
+
           {error && (
-            <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200 flex items-center gap-2">
-              <AlertOctagon className="w-4 h-4 shrink-0 text-rose-400" />
+            <div
+              role="alert"
+              className="rounded-[8px] border border-[#F87171]/40 bg-[#111113] px-4 py-3 text-sm text-[#F87171] flex items-center gap-2.5"
+            >
+              <AlertOctagon className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
           )}
         </section>
 
-        {/* Empty-state 3-pillar showcase */}
-        {!analysis && !loading && (
-          <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/40 p-5">
-              <Network className="w-6 h-6 text-indigo-400 mb-3" />
-              <h3 className="text-sm font-semibold text-white">
-                Knowledge Graph
-              </h3>
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                Visualizes entrypoints, API routes, configs, and import edges,
-                with one-click <code className="text-indigo-300">repolens-graph/v1</code> JSON export.
-              </p>
+        {/* Loading Skeleton + Cycling Stages */}
+        {loading && (
+          <section className="space-y-4 animate-fade-in">
+            <div className="rounded-[8px] border border-white/8 bg-[#111113] px-4 py-3 flex items-center gap-3">
+              <Loader2 className="w-4 h-4 animate-spin text-[#A3E635] shrink-0" />
+              <span className="text-sm font-mono text-[#FAFAFA]">
+                {LOADING_STAGES[loadingStageIdx]}
+              </span>
             </div>
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/40 p-5">
-              <ShieldAlert className="w-6 h-6 text-rose-400 mb-3" />
-              <h3 className="text-sm font-semibold text-white">
-                CWE Security Scanner
-              </h3>
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                Flags hardcoded secrets, XSS sinks, SQL interpolation, shell
-                injection, and wildcard CORS with actionable fixes.
-              </p>
+
+            <div className="rounded-[8px] border border-white/8 bg-[#111113] p-4 grid grid-cols-2 sm:grid-cols-4 gap-4">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="space-y-2">
+                  <div className="h-3 w-20 rounded bg-white/[0.06]" />
+                  <div className="h-5 w-28 rounded bg-white/[0.08]" />
+                </div>
+              ))}
             </div>
-            <div className="rounded-2xl border border-slate-800/80 bg-slate-900/40 p-5">
-              <Cpu className="w-6 h-6 text-sky-400 mb-3" />
-              <h3 className="text-sm font-semibold text-white">
-                Prune AI Gateway
-              </h3>
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                Generates architecture wikis and answers deep codebase questions
-                through <code className="text-sky-300">api.withprune.com/v1</code>.
-              </p>
+
+            <div className="rounded-[8px] border border-white/8 bg-[#111113] h-[420px] p-4 flex flex-col justify-between">
+              <div className="h-8 w-64 rounded bg-white/[0.06]" />
+              <div className="h-4 w-48 rounded bg-white/[0.05] mx-auto" />
+              <div className="h-4 w-80 rounded bg-white/[0.05]" />
             </div>
           </section>
         )}
 
         {/* Results */}
-        {analysis && (
-          <section className="space-y-6">
-            {/* Repo Header + KPI Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <div className="md:col-span-2 rounded-2xl border border-slate-800/90 bg-slate-900/60 p-5 flex flex-col justify-between">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <a
-                      href={analysis.metadata.htmlUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 text-lg font-bold text-white hover:text-indigo-300 transition"
-                    >
-                      {analysis.metadata.fullName}
-                      <ExternalLink className="w-4 h-4" />
-                    </a>
-                    <p className="text-xs text-slate-300 mt-1 line-clamp-2 leading-relaxed">
-                      {analysis.metadata.description}
-                    </p>
-                  </div>
-                  <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-200 shrink-0">
-                    {analysis.metadata.language}
-                  </span>
-                </div>
-                <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-slate-400">
-                  <span className="inline-flex items-center gap-1">
-                    <Star className="w-3.5 h-3.5 text-amber-400" />
-                    {analysis.metadata.stars.toLocaleString()}
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <GitFork className="w-3.5 h-3.5 text-slate-400" />
-                    {analysis.metadata.forks.toLocaleString()}
-                  </span>
-                  <span>
-                    {analysis.totalFilesScanned} / {analysis.totalTreeFiles} files
-                    scanned
-                  </span>
-                </div>
+        {analysis && !loading && (
+          <section className="space-y-6 animate-fade-in">
+            {/* Single Horizontal Summary Bar */}
+            <div className="rounded-[8px] border border-white/8 bg-[#111113] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-white/8">
+              <div className="col-span-2 sm:col-span-1 lg:col-span-2 p-3.5 flex flex-col justify-center min-w-0">
+                <span className="text-[11px] font-mono uppercase tracking-widest text-[#71717A]">
+                  REPOSITORY
+                </span>
+                <a
+                  href={analysis.metadata.htmlUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1 inline-flex items-center gap-1.5 text-sm font-mono font-semibold text-[#FAFAFA] hover:text-[#A3E635] truncate transition"
+                >
+                  <span className="truncate">{analysis.metadata.fullName}</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+                <span className="text-xs font-mono text-[#71717A] mt-0.5">
+                  {analysis.metadata.language}
+                </span>
               </div>
 
-              <div className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-5 flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs text-slate-400">Security Score</div>
-                  <div className="text-sm font-semibold text-white mt-1">
-                    {analysis.securityScore >= 80
-                      ? "Strong Posture"
-                      : analysis.securityScore >= 55
-                      ? "Needs Review"
-                      : "High Risk"}
-                  </div>
-                  <div className="text-xs text-slate-400 mt-0.5">
-                    {analysis.findings.length} finding(s)
-                  </div>
-                </div>
-                <SecurityGauge score={analysis.securityScore} />
+              <div className="p-3.5 flex flex-col justify-center">
+                <span className="text-[11px] font-mono uppercase tracking-widest text-[#71717A]">
+                  STARS / FORKS
+                </span>
+                <span className="mt-1 text-sm font-mono text-[#FAFAFA] tabular-nums">
+                  {analysis.metadata.stars.toLocaleString()} /{" "}
+                  {analysis.metadata.forks.toLocaleString()}
+                </span>
               </div>
 
-              <div className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-5 flex flex-col justify-between">
-                <div className="text-xs text-slate-400 flex items-center justify-between">
-                  <span>Prune AI Gateway</span>
-                  <Cpu className="w-4 h-4 text-indigo-400" />
+              <div className="p-3.5 flex flex-col justify-center">
+                <span className="text-[11px] font-mono uppercase tracking-widest text-[#71717A]">
+                  FILES ANALYZED
+                </span>
+                <span className="mt-1 text-sm font-mono text-[#FAFAFA] tabular-nums">
+                  {analysis.totalFilesScanned}{" "}
+                  <span className="text-[#71717A]">
+                    / {analysis.totalTreeFiles}
+                  </span>
+                </span>
+              </div>
+
+              <div className="p-3.5 flex flex-col justify-center">
+                <span className="text-[11px] font-mono uppercase tracking-widest text-[#71717A]">
+                  SECURITY SCORE
+                </span>
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className="text-xl font-mono font-semibold text-[#FAFAFA] tabular-nums">
+                    {analysis.securityScore}
+                  </span>
+                  <span className="text-xs font-mono text-[#71717A]">/100</span>
                 </div>
-                <div className="mt-2 flex items-center gap-2">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      analysis.pruneUsed ? "bg-emerald-400" : "bg-amber-400"
-                    }`}
+                <div className="mt-1.5 h-1 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full ${scoreColor}`}
+                    style={{ width: `${analysis.securityScore}%` }}
                   />
-                  <span className="text-base font-semibold text-white">
-                    {analysis.pruneUsed ? "Live Prune AI" : "Static Mode"}
-                  </span>
                 </div>
-                <div className="text-xs text-slate-400 mt-1 truncate">
+              </div>
+
+              <div className="col-span-2 sm:col-span-1 p-3.5 flex flex-col justify-center min-w-0">
+                <span className="text-[11px] font-mono uppercase tracking-widest text-[#71717A]">
+                  PRUNE GATEWAY
+                </span>
+                <span className="mt-1 text-xs font-mono text-[#FAFAFA] truncate">
                   {analysis.pruneUsed
                     ? analysis.pruneModel
                     : "Static mode — Prune key not configured on server"}
-                </div>
+                </span>
               </div>
             </div>
 
-            {/* Tabs */}
-            <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
-              <button
-                type="button"
-                onClick={() => setActiveTab("graph")}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-                  activeTab === "graph"
-                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/25"
-                    : "bg-slate-900/80 text-slate-300 hover:bg-slate-800"
-                }`}
+            {/* Sticky Underline Tabs */}
+            <div className="sticky top-14 z-20 bg-[#0A0A0B]/95 backdrop-blur-sm border-b border-white/8 -mx-4 px-4 sm:mx-0 sm:px-0">
+              <nav
+                aria-label="Analysis views"
+                className="flex items-center gap-6 overflow-x-auto no-scrollbar"
               >
-                <Network className="w-3.5 h-3.5" />
-                Knowledge Graph ({analysis.nodes.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("security")}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-                  activeTab === "security"
-                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/25"
-                    : "bg-slate-900/80 text-slate-300 hover:bg-slate-800"
-                }`}
-              >
-                <ShieldAlert className="w-3.5 h-3.5" />
-                Security Findings ({analysis.findings.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("wiki")}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-                  activeTab === "wiki"
-                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/25"
-                    : "bg-slate-900/80 text-slate-300 hover:bg-slate-800"
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5" />
-                Architecture &amp; Wiki
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("chat")}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-                  activeTab === "chat"
-                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/25"
-                    : "bg-slate-900/80 text-slate-300 hover:bg-slate-800"
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                Ask Prune AI
-              </button>
+                {(
+                  [
+                    { id: "graph", label: "GRAPH" },
+                    {
+                      id: "security",
+                      label: `FINDINGS (${analysis.findings.length})`,
+                    },
+                    { id: "wiki", label: "WIKI" },
+                    { id: "chat", label: "CHAT" },
+                  ] as const
+                ).map((tab) => {
+                  const isActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`py-3 text-xs font-mono tracking-wider whitespace-nowrap border-b-2 focus:outline-none transition cursor-pointer ${
+                        isActive
+                          ? "border-[#A3E635] text-[#FAFAFA] font-semibold"
+                          : "border-transparent text-[#71717A] hover:text-[#A1A1AA]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </nav>
             </div>
 
             {/* Tab Panels */}
@@ -512,13 +531,13 @@ export default function HomePage() {
                     <button
                       type="button"
                       onClick={() => setSeverityFilter("all")}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-medium border transition ${
+                      className={`rounded-[6px] px-2.5 py-1 text-xs font-mono border transition cursor-pointer ${
                         severityFilter === "all"
-                          ? "bg-slate-800 text-white border-slate-600"
-                          : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
+                          ? "border-[#A3E635] text-[#FAFAFA] bg-white/[0.06]"
+                          : "border-white/8 text-[#71717A] hover:text-[#A1A1AA]"
                       }`}
                     >
-                      All ({analysis.findings.length})
+                      ALL ({analysis.findings.length})
                     </button>
                     {(["critical", "high", "medium", "low"] as Severity[]).map(
                       (sev) =>
@@ -527,10 +546,10 @@ export default function HomePage() {
                             key={sev}
                             type="button"
                             onClick={() => setSeverityFilter(sev)}
-                            className={`rounded-lg px-3 py-1.5 text-xs font-medium border capitalize transition ${
+                            className={`rounded-[6px] px-2.5 py-1 text-xs font-mono uppercase border transition cursor-pointer ${
                               severityFilter === sev
-                                ? SEVERITY_STYLES[sev]
-                                : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
+                                ? `border-[#A3E635] bg-white/[0.06] ${SEVERITY_CONFIG[sev].text}`
+                                : "border-white/8 text-[#71717A] hover:text-[#A1A1AA]"
                             }`}
                           >
                             {sev} ({severityCounts[sev]})
@@ -541,148 +560,152 @@ export default function HomePage() {
                 )}
 
                 {filteredFindings.length === 0 ? (
-                  <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-8 text-center">
-                    <ShieldCheck className="w-9 h-9 text-emerald-400 mx-auto mb-2" />
-                    <div className="text-sm font-semibold text-emerald-200">
-                      No vulnerabilities in this view
-                    </div>
-                    <p className="text-xs text-emerald-300/80 mt-1">
-                      Scanned {analysis.totalFilesScanned} prioritized files for
-                      secrets, injection sinks, XSS, and misconfigurations.
-                    </p>
+                  <div className="rounded-[8px] border border-white/8 bg-[#111113] p-8 flex items-center justify-center gap-3">
+                    <CheckCircle2 className="w-5 h-5 text-[#A3E635] shrink-0" />
+                    <span className="text-sm font-mono text-[#FAFAFA]">
+                      No findings in analyzed files
+                    </span>
                   </div>
                 ) : (
-                  filteredFindings.map((finding) => (
-                    <div
-                      key={finding.id}
-                      className="rounded-2xl border border-slate-800/90 bg-slate-900/70 p-4 sm:p-5 space-y-3"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full border ${
-                              SEVERITY_STYLES[finding.severity]
-                            }`}
-                          >
-                            {finding.severity}
-                          </span>
-                          <h3 className="text-sm font-semibold text-white">
-                            {finding.title}
-                          </h3>
-                        </div>
-                        <span className="text-xs text-slate-400 font-mono">
-                          {finding.file}:{finding.line}
-                          {finding.cwe ? ` · ${finding.cwe}` : ""}
-                        </span>
-                      </div>
+                  <div className="rounded-[8px] border border-white/8 bg-[#111113] divide-y divide-white/8 overflow-hidden">
+                    {filteredFindings.map((finding) => {
+                      const sev = SEVERITY_CONFIG[finding.severity];
+                      const isExpanded = expandedFindings.has(finding.id);
 
-                      <pre className="rounded-xl bg-slate-950 border border-slate-800 p-3 text-xs text-amber-200 overflow-x-auto font-mono">
-                        {finding.snippet}
-                      </pre>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                        <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 p-3">
-                          <div className="font-semibold text-slate-300">
-                            Why it matters
-                          </div>
-                          <p className="text-slate-400 mt-1 leading-relaxed">
-                            {finding.explanation}
-                          </p>
-                        </div>
-                        <div className="rounded-xl bg-emerald-950/20 border border-emerald-500/20 p-3 flex flex-col justify-between gap-2">
-                          <div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-emerald-300">
-                                Recommended Fix
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleCopyFix(finding.id, finding.remediation)
-                                }
-                                className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white"
+                      return (
+                        <div
+                          key={finding.id}
+                          className={`${sev.borderLeft} p-4 space-y-2.5 hover:bg-white/[0.02] transition`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-3 min-w-0">
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-xs font-mono uppercase ${sev.text} shrink-0`}
                               >
-                                {copiedFindingId === finding.id ? (
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
-                                {copiedFindingId === finding.id ? "Copied" : "Copy"}
-                              </button>
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${sev.dot}`}
+                                />
+                                {finding.severity}
+                              </span>
+                              {finding.cwe && (
+                                <span className="text-xs font-mono text-[#71717A] shrink-0">
+                                  {finding.cwe}
+                                </span>
+                              )}
+                              <span className="text-sm font-medium text-[#FAFAFA]">
+                                {finding.title}
+                              </span>
                             </div>
-                            <p className="text-slate-300 mt-1 leading-relaxed">
-                              {finding.remediation}
-                            </p>
+
+                            <span className="text-xs font-mono text-[#A1A1AA] truncate max-w-full">
+                              {finding.file}:{finding.line}
+                            </span>
                           </div>
+
+                          <pre className="rounded-[6px] bg-[#0A0A0B] border border-white/8 px-3 py-2 text-xs font-mono text-[#A1A1AA] overflow-x-auto">
+                            {finding.snippet}
+                          </pre>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleFinding(finding.id)}
+                              className="inline-flex items-center gap-1.5 text-xs font-mono text-[#A1A1AA] hover:text-[#FAFAFA] focus:outline-none focus:text-[#A3E635] transition cursor-pointer"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#A3E635]" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
+                              {isExpanded ? "Hide details & fix" : "Show details & fix"}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyFix(finding.id, finding.remediation)
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-mono text-[#71717A] hover:text-[#FAFAFA] transition cursor-pointer"
+                            >
+                              {copiedFindingId === finding.id ? (
+                                <Check className="w-3.5 h-3.5 text-[#A3E635]" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              {copiedFindingId === finding.id ? "Copied" : "Copy fix"}
+                            </button>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="pt-2 border-t border-white/8 grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                              <div>
+                                <div className="text-[11px] font-mono uppercase tracking-widest text-[#71717A] mb-1">
+                                  EXPLANATION
+                                </div>
+                                <p className="text-[#A1A1AA] leading-relaxed">
+                                  {finding.explanation}
+                                </p>
+                              </div>
+                              <div>
+                                <div className="text-[11px] font-mono uppercase tracking-widest text-[#A3E635] mb-1">
+                                  REMEDIATION
+                                </div>
+                                <p className="text-[#FAFAFA] leading-relaxed">
+                                  {finding.remediation}
+                                </p>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    </div>
-                  ))
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}
 
             {activeTab === "wiki" && (
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                <div className="lg:col-span-2 rounded-2xl border border-slate-800/90 bg-slate-900/60 p-6">
+              <div className="rounded-[8px] border border-white/8 bg-[#111113] p-5 sm:p-8">
+                <div className="max-w-3xl">
                   <MarkdownView content={analysis.wikiMarkdown} />
-                </div>
-                <div className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4">
-                  <h3 className="text-sm font-semibold text-white mb-3">
-                    Scanned Files ({analysis.analyzedFiles.length})
-                  </h3>
-                  <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
-                    {analysis.analyzedFiles.map((f) => (
-                      <div
-                        key={f.path}
-                        className="flex items-center justify-between gap-2 text-xs rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-2"
-                      >
-                        <span className="truncate text-slate-200 font-mono text-[11px]">
-                          {f.path}
-                        </span>
-                        <span className="text-slate-400 shrink-0 tabular-nums">
-                          {f.lines}L
-                        </span>
-                      </div>
-                    ))}
-                  </div>
                 </div>
               </div>
             )}
 
             {activeTab === "chat" && (
-              <div className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4 sm:p-5 flex flex-col h-[520px]">
-                <div className="flex flex-wrap gap-1.5 mb-3 pb-3 border-b border-slate-800">
+              <div className="rounded-[8px] border border-white/8 bg-[#111113] flex flex-col h-[540px] overflow-hidden">
+                {/* Suggested Questions */}
+                <div className="px-4 py-2.5 border-b border-white/8 flex flex-wrap items-center gap-2 bg-[#0A0A0B]/60">
+                  <span className="text-[11px] font-mono uppercase tracking-widest text-[#71717A]">
+                    PROMPTS:
+                  </span>
                   {QUICK_PROMPTS.map((q) => (
                     <button
                       key={q}
                       type="button"
                       disabled={chatLoading}
                       onClick={() => sendChatQuestion(q)}
-                      className="rounded-lg border border-slate-700/80 bg-slate-950/80 hover:bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300 transition"
+                      className="rounded-[6px] border border-white/8 hover:border-white/14 bg-[#111113] hover:bg-white/[0.04] px-2.5 py-1 text-xs font-mono text-[#A1A1AA] hover:text-[#FAFAFA] disabled:opacity-50 transition cursor-pointer"
                     >
                       {q}
                     </button>
                   ))}
                 </div>
 
-                <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+                {/* Messages */}
+                <div className="flex-1 overflow-y-auto p-4 space-y-4">
                   {chatMessages.map((msg, idx) => (
-                    <div
-                      key={idx}
-                      className={`flex ${
-                        msg.role === "user" ? "justify-end" : "justify-start"
-                      }`}
-                    >
-                      <div
-                        className={`max-w-[85%] rounded-2xl px-4 py-3 ${
-                          msg.role === "user"
-                            ? "bg-indigo-600 text-white text-xs sm:text-sm"
-                            : "bg-slate-950 border border-slate-800 text-slate-200"
-                        }`}
-                      >
+                    <div key={idx} className="space-y-1">
+                      <div className="text-[11px] font-mono uppercase tracking-widest text-[#71717A]">
                         {msg.role === "user" ? (
-                          msg.content
+                          <span className="text-[#A3E635]">YOU</span>
+                        ) : (
+                          <span>REPOLENS</span>
+                        )}
+                      </div>
+                      <div className="pl-3 border-l border-white/10 text-sm text-[#FAFAFA]">
+                        {msg.role === "user" ? (
+                          <p className="text-sm text-[#FAFAFA]">{msg.content}</p>
                         ) : (
                           <MarkdownView content={msg.content} />
                         )}
@@ -690,31 +713,32 @@ export default function HomePage() {
                     </div>
                   ))}
                   {chatLoading && (
-                    <div className="flex items-center gap-2 text-xs text-slate-400 px-2">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+                    <div className="flex items-center gap-2 text-xs font-mono text-[#A1A1AA]">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#A3E635]" />
                       Querying Prune AI…
                     </div>
                   )}
                 </div>
 
+                {/* Fixed Bottom Input */}
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     sendChatQuestion(chatInput);
                   }}
-                  className="mt-3 pt-3 border-t border-slate-800 flex gap-2"
+                  className="p-3 border-t border-white/8 bg-[#0A0A0B] flex gap-2"
                 >
                   <input
                     type="text"
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
-                    placeholder="Ask about security risks, entrypoints, or module dependencies…"
-                    className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+                    placeholder="Ask about auth, API routes, or security risks..."
+                    className="flex-1 rounded-[6px] border border-white/8 bg-[#111113] px-3 py-2 text-sm font-mono text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none focus:ring-1 focus:ring-[#A3E635] focus:border-[#A3E635]"
                   />
                   <button
                     type="submit"
                     disabled={chatLoading || !chatInput.trim()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-4 py-2.5 text-xs font-semibold text-white transition"
+                    className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#A3E635] hover:bg-[#bef264] active:bg-[#84cc16] disabled:opacity-50 px-4 py-2 text-sm font-semibold text-[#0A0A0B] focus:outline-none focus:ring-2 focus:ring-[#A3E635] transition cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
                     Send
@@ -725,6 +749,12 @@ export default function HomePage() {
           </section>
         )}
       </main>
+
+      <footer className="border-t border-white/8 py-4 px-4 sm:px-6">
+        <div className="max-w-7xl mx-auto text-xs font-mono text-[#71717A]">
+          RepoLens · Built for HackOdisha 6.0 · Public repositories only
+        </div>
+      </footer>
     </div>
   );
 }
