@@ -2,6 +2,10 @@ import { AnalyzedFile, RepoMetadata } from "./types";
 
 const OWNER_REPO_REGEX = /^[a-zA-Z0-9_.-]{1,100}$/;
 
+const MAX_FILES = 40;
+const MAX_FILE_CHARS = 12_000;
+const MAX_TOTAL_CHARS = 300_000;
+
 /**
  * Strictly parse a GitHub repository input (URL or "owner/repo") to prevent SSRF.
  */
@@ -95,44 +99,97 @@ function getLanguageFromPath(path: string): string {
 
 function scoreFilePriority(path: string): number {
   const lower = path.toLowerCase();
+  const baseName = lower.split("/").pop() || lower;
+
+  // Skip lockfiles, node_modules, binaries, minified, and generated files
   if (
     lower.includes("node_modules/") ||
     lower.includes("dist/") ||
     lower.includes("build/") ||
     lower.includes(".next/") ||
+    lower.includes("out/") ||
+    lower.includes("coverage/") ||
     lower.includes("vendor/") ||
+    lower.includes("__pycache__/") ||
     lower.endsWith("package-lock.json") ||
     lower.endsWith("yarn.lock") ||
     lower.endsWith("pnpm-lock.yaml") ||
-    lower.endsWith(".min.js")
+    lower.endsWith("bun.lockb") ||
+    lower.endsWith(".lock") ||
+    lower.endsWith(".min.js") ||
+    lower.endsWith(".min.css") ||
+    lower.endsWith(".map") ||
+    lower.endsWith(".d.ts")
   ) {
     return -1;
   }
 
+  const dotIdx = lower.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? lower.slice(dotIdx) : "";
   const hasAllowedExt =
-    CODE_EXTENSIONS.has(lower.slice(lower.lastIndexOf("."))) ||
-    lower.endsWith("dockerfile");
+    CODE_EXTENSIONS.has(ext) ||
+    lower.endsWith(".env.example") ||
+    baseName === "dockerfile";
   if (!hasAllowedExt) return -1;
 
-  let score = 10;
-  if (lower === "readme.md") score += 60;
-  if (lower === "package.json" || lower === "requirements.txt" || lower === "pyproject.toml") {
-    score += 55;
+  // Priority tiers:
+  // 1. README
+  if (baseName === "readme.md" || baseName === "readme") return 1000;
+
+  // 2. package.json / config files
+  if (
+    baseName === "package.json" ||
+    baseName === "requirements.txt" ||
+    baseName === "pyproject.toml" ||
+    baseName.startsWith("next.config.") ||
+    baseName === "tsconfig.json" ||
+    baseName === ".env.example" ||
+    baseName.includes("config")
+  ) {
+    return 900 - path.split("/").length;
   }
-  if (lower.includes("auth") || lower.includes("security") || lower.includes("middleware")) {
+
+  // 3. Entry points (index/main/app/page/layout/server)
+  if (
+    /^(index|main|app|page|layout|server)\./.test(baseName)
+  ) {
+    return 800 - path.split("/").length;
+  }
+
+  // 4. Auth-related files
+  if (
+    lower.includes("auth") ||
+    lower.includes("session") ||
+    lower.includes("login") ||
+    lower.includes("oauth") ||
+    lower.includes("jwt") ||
+    lower.includes("middleware")
+  ) {
+    return 700 - path.split("/").length;
+  }
+
+  // 5. API routes
+  if (
+    lower.includes("/api/") ||
+    lower.startsWith("api/") ||
+    baseName.startsWith("route.") ||
+    lower.includes("routes/")
+  ) {
+    return 600 - path.split("/").length;
+  }
+
+  // 6. Remaining source files (prefer code over markdown/test)
+  let score = 400;
+  if (lower.includes("gemini") || lower.includes("ai") || lower.includes("prune")) {
     score += 50;
   }
-  if (lower.includes("/api/") || lower.startsWith("api/") || lower.includes("route")) {
-    score += 45;
+  if (lower.includes("test") || lower.includes("spec")) {
+    score -= 100;
   }
-  if (lower.includes("server") || lower.includes("index.") || lower.includes("app.") || lower.includes("main.")) {
-    score += 40;
+  if (ext === ".md") {
+    score -= 80;
   }
-  if (lower.includes("config") || lower.includes(".env")) score += 30;
-  if (lower.includes("test") || lower.includes("spec")) score -= 10;
-  const depth = path.split("/").length;
-  score -= depth * 2;
-  return score;
+  return score - path.split("/").length * 2;
 }
 
 export async function fetchGitHubRepository(
@@ -199,9 +256,9 @@ export async function fetchGitHubRepository(
       size: b.size ?? 0,
       priority: scoreFilePriority(b.path),
     }))
-    .filter((b) => b.priority > 0 && b.size <= 120_000)
+    .filter((b) => b.priority > 0 && b.size <= 250_000)
     .sort((a, b) => b.priority - a.priority)
-    .slice(0, 18);
+    .slice(0, MAX_FILES);
 
   const fetched = await Promise.all(
     ranked.map(async (item): Promise<AnalyzedFile | null> => {
@@ -219,7 +276,7 @@ export async function fetchGitHubRepository(
         return {
           path: item.path,
           size: item.size,
-          content: content.slice(0, 25_000),
+          content: content.slice(0, MAX_FILE_CHARS),
           language: getLanguageFromPath(item.path),
         };
       } catch {
@@ -228,9 +285,24 @@ export async function fetchGitHubRepository(
     })
   );
 
+  // Enforce ~300k total character budget across all returned files
+  const budgetedFiles: AnalyzedFile[] = [];
+  let totalChars = 0;
+  for (const file of fetched) {
+    if (!file) continue;
+    if (totalChars >= MAX_TOTAL_CHARS) break;
+    const remaining = MAX_TOTAL_CHARS - totalChars;
+    const content =
+      file.content.length > remaining
+        ? file.content.slice(0, remaining)
+        : file.content;
+    totalChars += content.length;
+    budgetedFiles.push({ ...file, content });
+  }
+
   return {
     metadata,
-    files: fetched.filter((f): f is AnalyzedFile => f !== null),
+    files: budgetedFiles,
     totalTreeFiles: blobs.length,
   };
 }
