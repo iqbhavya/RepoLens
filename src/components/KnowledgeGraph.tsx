@@ -13,12 +13,12 @@ import {
   Check,
   Search,
 } from "lucide-react";
-import { GraphEdge, GraphNode, GraphifyExport, NodeKind } from "@/lib/types";
+import { GraphEdge, GraphNode, RepoGraphExport, NodeKind } from "@/lib/types";
 
 interface KnowledgeGraphProps {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  graphifyExport: GraphifyExport;
+  graphExport: RepoGraphExport;
 }
 
 const KIND_COLORS: Record<NodeKind, { fill: string; stroke: string; label: string }> = {
@@ -34,7 +34,7 @@ const KIND_COLORS: Record<NodeKind, { fill: string; stroke: string; label: strin
 export default function KnowledgeGraph({
   nodes,
   edges,
-  graphifyExport,
+  graphExport,
 }: KnowledgeGraphProps) {
   const [selectedId, setSelectedId] = useState<string | null>(
     nodes[0]?.id ?? null
@@ -98,21 +98,21 @@ export default function KnowledgeGraph({
     );
   }, [edges, selectedNode]);
 
-  function handleDownloadGraphify() {
-    const blob = new Blob([JSON.stringify(graphifyExport, null, 2)], {
+  function handleDownloadGraph() {
+    const blob = new Blob([JSON.stringify(graphExport, null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${graphifyExport.repository.replace("/", "_")}.graphify.json`;
+    a.download = `${graphExport.repository.replace("/", "_")}.repolens-graph.json`;
     a.click();
     URL.revokeObjectURL(url);
   }
 
-  async function handleCopyGraphify() {
+  async function handleCopyGraph() {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(graphifyExport, null, 2));
+      await navigator.clipboard.writeText(JSON.stringify(graphExport, null, 2));
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -137,7 +137,7 @@ export default function KnowledgeGraph({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={handleCopyGraphify}
+              onClick={handleCopyGraph}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition"
             >
               {copied ? (
@@ -149,11 +149,11 @@ export default function KnowledgeGraph({
             </button>
             <button
               type="button"
-              onClick={handleDownloadGraphify}
+              onClick={handleDownloadGraph}
               className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25 transition"
             >
               <Download className="w-3.5 h-3.5" />
-              Export Graphify
+              Export Graph JSON
             </button>
           </div>
         </div>

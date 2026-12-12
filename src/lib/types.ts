@@ -60,8 +60,8 @@ export interface AnalyzedFile {
   language: string;
 }
 
-export interface GraphifyExport {
-  schema: "graphify/v1";
+export interface RepoGraphExport {
+  schema: "repolens-graph/v1";
   generatedAt: string;
   repository: string;
   summary: string;
@@ -87,8 +87,13 @@ export interface RepoAnalysis {
   wikiMarkdown: string;
   pruneUsed: boolean;
   pruneModel?: string;
-  analyzedFiles: Array<{ path: string; language: string; lines: number }>;
-  graphifyExport: GraphifyExport;
+  analyzedFiles: Array<{
+    path: string;
+    language: string;
+    lines: number;
+    content: string;
+  }>;
+  graphExport: RepoGraphExport;
 }
 
 export interface ChatMessage {
