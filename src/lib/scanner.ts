@@ -18,6 +18,8 @@ interface ScanRule {
   explanation: string;
   remediation: string;
   skipMarkdown?: boolean;
+  requiresSecurityContext?: boolean;
+  allowInStrings?: boolean;
 }
 
 const SCAN_RULES: ScanRule[] = [
@@ -28,12 +30,13 @@ const SCAN_RULES: ScanRule[] = [
     category: "Secrets Exposure",
     cwe: "CWE-798",
     pattern:
-      /(sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (RSA |EC )?PRIVATE KEY-----)/,
+      /(sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)/,
     explanation:
       "A credential or private key literal appears directly in source code. Anyone with repo read access can extract and abuse it.",
     remediation:
       "Revoke the exposed credential immediately, move it to environment variables (.env), and add secret scanning in CI.",
     skipMarkdown: true,
+    allowInStrings: true,
   },
   {
     id: "code-eval",
@@ -41,7 +44,7 @@ const SCAN_RULES: ScanRule[] = [
     severity: "high",
     category: "Code Injection",
     cwe: "CWE-95",
-    pattern: /\b(eval\s*\(|new\s+Function\s*\()/,
+    pattern: /(?:^|[^.\w$])(?:eval\s*\(|new\s+Function\s*\()/,
     explanation:
       "Executing strings as code allows arbitrary code execution if any user-controlled input reaches this call.",
     remediation:
@@ -55,7 +58,7 @@ const SCAN_RULES: ScanRule[] = [
     category: "Command Injection",
     cwe: "CWE-78",
     pattern:
-      /\b(execSync|child_process\.exec|subprocess\.(run|Popen)\([^)]*shell\s*=\s*True|os\.system\s*\()/,
+      /(?:\bexecSync\s*\(|\bchild_process\.exec\s*\(|(?:^|[^.\w$])exec\s*\([^)]*(?:\$\{|\+)|subprocess\.(?:run|Popen)\s*\([^)]*shell\s*=\s*True|\bos\.system\s*\()/,
     explanation:
       "Invoking a system shell with interpolated arguments can allow attackers to chain arbitrary OS commands.",
     remediation:
@@ -68,7 +71,8 @@ const SCAN_RULES: ScanRule[] = [
     severity: "medium",
     category: "Cross-Site Scripting (XSS)",
     cwe: "CWE-79",
-    pattern: /\b(dangerouslySetInnerHTML|innerHTML\s*=|document\.write\s*\()/,
+    pattern:
+      /(?:\bdangerouslySetInnerHTML\s*=\s*\{|\.\s*innerHTML\s*=|\bdocument\.write\s*\()/,
     explanation:
       "Writing raw HTML directly into the DOM can execute injected scripts if untrusted data is rendered.",
     remediation:
@@ -88,6 +92,7 @@ const SCAN_RULES: ScanRule[] = [
     remediation:
       "Use parameterized queries / prepared statements or an ORM query builder with bound parameters.",
     skipMarkdown: true,
+    allowInStrings: true,
   },
   {
     id: "wildcard-cors",
@@ -101,6 +106,7 @@ const SCAN_RULES: ScanRule[] = [
     remediation:
       "Restrict CORS origins to an explicit allowlist of trusted frontend domains.",
     skipMarkdown: true,
+    allowInStrings: true,
   },
   {
     id: "weak-random",
@@ -108,12 +114,13 @@ const SCAN_RULES: ScanRule[] = [
     severity: "low",
     category: "Weak Cryptography",
     cwe: "CWE-338",
-    pattern: /Math\.random\s*\(\)/,
+    pattern: /\bMath\.random\s*\(\)/,
     explanation:
       "Math.random() is predictable and should not be used for tokens, session IDs, or security-sensitive identifiers.",
     remediation:
       "Use crypto.randomUUID() or crypto.getRandomValues() for security-relevant identifiers.",
     skipMarkdown: true,
+    requiresSecurityContext: true,
   },
 ];
 
@@ -124,6 +131,55 @@ const SEVERITY_PENALTY: Record<Severity, number> = {
   low: 3,
   info: 0,
 };
+
+const TEST_PATH_REGEX = /(?:^|\/)(?:__tests__|tests?|specs?|fixtures?|mocks?)(?:\/|$)|\.(?:test|spec)\.[a-z]+$/i;
+const PLACEHOLDER_SECRET_REGEX = /(?:your_|example|placeholder|dummy|sample|test_key|xxxx)/i;
+const SECURITY_CONTEXT_REGEX = /\b(?:token|password|passwd|otp|session|secret|auth|api[_-]?key|nonce|csrf|salt|uuid|generate[_-]?id|random[_-]?id|session[_-]?id)\b/i;
+const NON_SECURITY_RANDOM_REGEX = /\b(?:layout|animation|animate|shuffle|jitter|color|particle|offset|delay|angle|radius)\b/i;
+
+function isCommentLine(trimmed: string): boolean {
+  return (
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("#") ||
+    trimmed.startsWith("/*") ||
+    trimmed.startsWith("*") ||
+    trimmed.startsWith("<!--")
+  );
+}
+
+function isPatternOrRuleDefinitionLine(trimmed: string): boolean {
+  if (/^\s*pattern\s*:/.test(trimmed)) return true;
+  // Detect JS/TS regex literals like /.../ or /.../gi on the line
+  if (/(?:^|[=:(,\s!])\/(?:\\.|[^/\\\n])+\/[gimsuy]*/.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Strip quoted string literals when checking for code-execution/DOM sink calls
+ * so mentions inside error messages or docs strings are not flagged.
+ */
+function stripQuotedLiterals(line: string): string {
+  return line
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/'(?:\\.|[^'\\])*'/g, "''")
+    .replace(/`(?:\\.|[^`\\])*`/g, "``");
+}
+
+function hasSecurityRandomContext(
+  filePath: string,
+  lines: string[],
+  lineIdx: number
+): boolean {
+  const start = Math.max(0, lineIdx - 4);
+  const end = Math.min(lines.length - 1, lineIdx + 4);
+  const windowText = `${filePath}\n${lines.slice(start, end + 1).join("\n")}`;
+  if (NON_SECURITY_RANDOM_REGEX.test(lines[lineIdx]) && !SECURITY_CONTEXT_REGEX.test(lines[lineIdx])) {
+    return false;
+  }
+  return SECURITY_CONTEXT_REGEX.test(windowText);
+}
 
 function classifyNode(path: string): NodeKind {
   const lower = path.toLowerCase();
@@ -182,28 +238,53 @@ export function runStaticScanAndGraph(
   const riskCountByFile = new Map<string, number>();
 
   for (const file of files) {
-    const isMarkdown = file.path.toLowerCase().endsWith(".md");
+    const lowerPath = file.path.toLowerCase();
+    const isMarkdown = lowerPath.endsWith(".md");
+    const isEnvExample = lowerPath.endsWith(".env.example");
+    const isTestFile = TEST_PATH_REGEX.test(file.path);
     const lines = file.content.split(/\r?\n/);
 
     lines.forEach((lineText, idx) => {
+      const trimmed = lineText.trim();
+      if (!trimmed || isCommentLine(trimmed) || isPatternOrRuleDefinitionLine(trimmed)) {
+        return;
+      }
+
+      const codeOnlyLine = stripQuotedLiterals(lineText);
+
       for (const rule of SCAN_RULES) {
         if (rule.skipMarkdown && isMarkdown) continue;
-        if (rule.pattern.test(lineText)) {
-          const findingId = `${rule.id}:${file.path}:${idx + 1}`;
-          findings.push({
-            id: findingId,
-            title: rule.title,
-            severity: rule.severity,
-            category: rule.category,
-            file: file.path,
-            line: idx + 1,
-            snippet: lineText.trim().slice(0, 140),
-            explanation: rule.explanation,
-            remediation: rule.remediation,
-            cwe: rule.cwe,
-          });
-          riskCountByFile.set(file.path, (riskCountByFile.get(file.path) ?? 0) + 1);
+        if (rule.id === "hardcoded-secret" && (isEnvExample || PLACEHOLDER_SECRET_REGEX.test(lineText))) {
+          continue;
         }
+
+        const targetLine = rule.allowInStrings ? lineText : codeOnlyLine;
+        if (!rule.pattern.test(targetLine)) continue;
+
+        if (rule.requiresSecurityContext && !hasSecurityRandomContext(file.path, lines, idx)) {
+          continue;
+        }
+
+        const severity: Severity = isTestFile ? "low" : rule.severity;
+        const category = isTestFile
+          ? `${rule.category} (test-context)`
+          : rule.category;
+        const title = isTestFile ? `${rule.title} [test-context]` : rule.title;
+
+        const findingId = `${rule.id}:${file.path}:${idx + 1}`;
+        findings.push({
+          id: findingId,
+          title,
+          severity,
+          category,
+          file: file.path,
+          line: idx + 1,
+          snippet: trimmed.slice(0, 140),
+          explanation: rule.explanation,
+          remediation: rule.remediation,
+          cwe: rule.cwe,
+        });
+        riskCountByFile.set(file.path, (riskCountByFile.get(file.path) ?? 0) + 1);
       }
     });
   }
