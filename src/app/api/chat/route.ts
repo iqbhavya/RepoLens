@@ -188,19 +188,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const tStart = performance.now();
     const validPaths = new Set<string>(rawFiles.map((f) => f.path));
     const matchedFilesContext = selectRelevantFiles(question, rawFiles);
 
     try {
-      const result = await callPruneChat([
-        {
-          role: "system",
-          content: `You are RepoLens AI, routed via Prune. Answer questions about "${repoName}" using ONLY the provided summary, file list, security findings, and source snippets.
+      const result = await callPruneChat(
+        [
+          {
+            role: "system",
+            content: `You are RepoLens AI, routed via Prune. Answer questions about "${repoName}" using ONLY the provided summary, file list, security findings, and source snippets.
 CRITICAL: Cite ONLY exact file paths that appear in the Analyzed Files list below. Never invent or guess file paths.`,
-        },
-        {
-          role: "user",
-          content: `Context for ${repoName}:
+          },
+          {
+            role: "user",
+            content: `Context for ${repoName}:
 
 Summary:
 ${summary}
@@ -215,29 +217,55 @@ Relevant File Contents:
 ${matchedFilesContext || "(No source snippets matched)"}
 
 User Question: ${question}`,
-        },
-      ]);
+          },
+        ],
+        25_000
+      );
 
       const { sanitizedAnswer, unverifiedPaths } = validateCitedPaths(
         result.content,
         validPaths
       );
+      const pruneMs = Math.round(performance.now() - tStart);
+      console.log(`[chat] ${repoName}: pruneUsed=true dur=${pruneMs}ms`);
 
-      return NextResponse.json({
-        answer: sanitizedAnswer,
-        pruneUsed: true,
-        model: result.model,
-        unverifiedPaths,
-      });
+      return NextResponse.json(
+        {
+          answer: sanitizedAnswer,
+          pruneUsed: true,
+          model: result.model,
+          unverifiedPaths,
+        },
+        {
+          headers: { "Server-Timing": `prune;dur=${pruneMs}` },
+        }
+      );
     } catch (err) {
-      if (err instanceof Error && err.message === "NO_PRUNE_KEY") {
-        return NextResponse.json({
-          answer: `**Static mode — Prune key not configured on server.** Set \`PRUNE_API_KEY\` in \`.env.local\` on the server to enable live AI Q&A via \`https://api.withprune.com/v1\`.\n\nBased on the static scan of **${repoName}**:\n${
-            findingsText || "No critical vulnerabilities were flagged in the scanned files."
-          }`,
-          pruneUsed: false,
-          unverifiedPaths: [],
-        });
+      const pruneMs = Math.round(performance.now() - tStart);
+      if (
+        err instanceof Error &&
+        (err.message === "NO_PRUNE_KEY" || err.message === "PRUNE_TIMEOUT")
+      ) {
+        const reason =
+          err.message === "PRUNE_TIMEOUT"
+            ? "Prune request timed out after 25s — showing static scan fallback."
+            : "Static mode — Prune key not configured on server. Set `PRUNE_API_KEY` in `.env.local` on the server to enable live AI Q&A via `https://api.withprune.com/v1`.";
+        console.log(
+          `[chat] ${repoName}: fallback (${err.message}) dur=${pruneMs}ms`
+        );
+        return NextResponse.json(
+          {
+            answer: `**${reason}**\n\nBased on the static scan of **${repoName}**:\n${
+              findingsText ||
+              "No critical vulnerabilities were flagged in the scanned files."
+            }`,
+            pruneUsed: false,
+            unverifiedPaths: [],
+          },
+          {
+            headers: { "Server-Timing": `prune;dur=${pruneMs}` },
+          }
+        );
       }
       throw err;
     }

@@ -1,6 +1,8 @@
-import { AnalyzedFile, RepoMetadata, SecurityFinding } from "./types";
+import { RepoMetadata, SecurityFinding } from "./types";
 
 const PRUNE_BASE_URL = "https://api.withprune.com/v1";
+const INSIGHTS_TIMEOUT_MS = 15_000;
+const CHAT_TIMEOUT_MS = 25_000;
 
 function getPruneConfig(): { apiKey: string; model: string } {
   return {
@@ -16,27 +18,48 @@ export interface PruneResult {
   model?: string;
 }
 
+export interface FileSummaryInput {
+  path: string;
+  language: string;
+  lines: number;
+}
+
 export async function callPruneChat(
-  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
+  timeoutMs = CHAT_TIMEOUT_MS
 ): Promise<{ content: string; model: string }> {
   const { apiKey, model } = getPruneConfig();
   if (!apiKey) {
     throw new Error("NO_PRUNE_KEY");
   }
 
-  const res = await fetch(`${PRUNE_BASE_URL}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages,
-      temperature: 0.2,
-      max_tokens: 2500,
-    }),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(`${PRUNE_BASE_URL}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0.2,
+        max_tokens: 2500,
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("PRUNE_TIMEOUT");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -86,13 +109,13 @@ export async function callPruneChat(
   return { content, model: data?.model || model };
 }
 
-export async function generateRepoInsights(
+export function buildStaticInsights(
   metadata: RepoMetadata,
-  files: AnalyzedFile[],
+  files: FileSummaryInput[],
   findings: SecurityFinding[]
-): Promise<PruneResult> {
+): PruneResult {
   const fileList = files
-    .map((f) => `- ${f.path} (${f.language}, ${f.content.split(/\r?\n/).length} lines)`)
+    .map((f) => `- ${f.path} (${f.language}, ${f.lines} lines)`)
     .join("\n");
 
   const findingSummary =
@@ -103,7 +126,7 @@ export async function generateRepoInsights(
           .join("\n")
       : "No static security issues detected in the scanned files.";
 
-  const fallbackSummary = `${metadata.fullName} is a ${metadata.language} repository (${metadata.stars} stars) with ${files.length} prioritized source/config files analyzed. ${
+  const architectureSummary = `${metadata.fullName} is a ${metadata.language} repository (${metadata.stars} stars) with ${files.length} prioritized source/config files analyzed. ${
     findings.length === 0
       ? "Static security checks passed with zero high-risk sinks detected."
       : `Static analysis flagged ${findings.length} potential security issue(s) across ${
@@ -111,7 +134,7 @@ export async function generateRepoInsights(
         } file(s).`
   }`;
 
-  const fallbackWiki = `# ${metadata.fullName} — Architecture & Security Wiki
+  const wikiMarkdown = `# ${metadata.fullName} — Architecture & Security Wiki
 
 ## Overview
 ${metadata.description}
@@ -123,14 +146,35 @@ ${fileList}
 ${findingSummary}
 `;
 
+  return {
+    architectureSummary,
+    wikiMarkdown,
+    usedPrune: false,
+  };
+}
+
+export async function generateRepoInsights(
+  metadata: RepoMetadata,
+  files: FileSummaryInput[],
+  findings: SecurityFinding[]
+): Promise<PruneResult> {
+  const staticResult = buildStaticInsights(metadata, files, findings);
   const { apiKey } = getPruneConfig();
   if (!apiKey) {
-    return {
-      architectureSummary: fallbackSummary,
-      wikiMarkdown: fallbackWiki,
-      usedPrune: false,
-    };
+    return staticResult;
   }
+
+  const fileList = files
+    .map((f) => `- ${f.path} (${f.language}, ${f.lines} lines)`)
+    .join("\n");
+
+  const findingSummary =
+    findings.length > 0
+      ? findings
+          .slice(0, 10)
+          .map((f) => `- [${f.severity.toUpperCase()}] ${f.title} at ${f.file}:${f.line}`)
+          .join("\n")
+      : "No static security issues detected in the scanned files.";
 
   try {
     const prompt = `You are a senior software architect and application security engineer.
@@ -146,13 +190,17 @@ ${fileList.slice(0, 4000)}
 Static findings:
 ${findingSummary.slice(0, 2000)}`;
 
-    const result = await callPruneChat([
-      {
-        role: "system",
-        content: "Be concise, technical, and cite only exact file paths from the provided list.",
-      },
-      { role: "user", content: prompt },
-    ]);
+    const result = await callPruneChat(
+      [
+        {
+          role: "system",
+          content:
+            "Be concise, technical, and cite only exact file paths from the provided list.",
+        },
+        { role: "user", content: prompt },
+      ],
+      INSIGHTS_TIMEOUT_MS
+    );
 
     return {
       architectureSummary: result.content,
@@ -161,10 +209,6 @@ ${findingSummary.slice(0, 2000)}`;
       model: result.model,
     };
   } catch {
-    return {
-      architectureSummary: fallbackSummary,
-      wikiMarkdown: fallbackWiki,
-      usedPrune: false,
-    };
+    return staticResult;
   }
 }

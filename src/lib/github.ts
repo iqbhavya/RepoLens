@@ -5,6 +5,8 @@ const OWNER_REPO_REGEX = /^[a-zA-Z0-9_.-]{1,100}$/;
 const MAX_FILES = 40;
 const MAX_FILE_CHARS = 12_000;
 const MAX_TOTAL_CHARS = 300_000;
+const RAW_FETCH_TIMEOUT_MS = 5_000;
+const RAW_FETCH_CONCURRENCY = 10;
 
 /**
  * Strictly parse a GitHub repository input (URL or "owner/repo") to prevent SSRF.
@@ -192,6 +194,12 @@ function scoreFilePriority(path: string): number {
   return score - path.split("/").length * 2;
 }
 
+export interface GitHubFetchTimings {
+  metaMs: number;
+  treeMs: number;
+  rawMs: number;
+}
+
 export async function fetchGitHubRepository(
   owner: string,
   repo: string
@@ -199,8 +207,10 @@ export async function fetchGitHubRepository(
   metadata: RepoMetadata;
   files: AnalyzedFile[];
   totalTreeFiles: number;
+  timings: GitHubFetchTimings;
 }> {
   const headers = githubHeaders();
+  const tMetaStart = performance.now();
 
   const repoRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
     headers,
@@ -218,6 +228,7 @@ export async function fetchGitHubRepository(
   }
 
   const repoJson = await repoRes.json();
+  const metaMs = Math.round(performance.now() - tMetaStart);
   const defaultBranch: string = repoJson.default_branch || "main";
 
   const metadata: RepoMetadata = {
@@ -234,6 +245,7 @@ export async function fetchGitHubRepository(
     license: repoJson.license?.spdx_id || undefined,
   };
 
+  const tTreeStart = performance.now();
   const treeRes = await fetch(
     `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(defaultBranch)}?recursive=1`,
     { headers, cache: "no-store" }
@@ -244,6 +256,7 @@ export async function fetchGitHubRepository(
   }
 
   const treeJson = await treeRes.json();
+  const treeMs = Math.round(performance.now() - tTreeStart);
   const blobs: Array<{ path: string; size?: number; type: string }> = Array.isArray(
     treeJson.tree
   )
@@ -260,30 +273,52 @@ export async function fetchGitHubRepository(
     .sort((a, b) => b.priority - a.priority)
     .slice(0, MAX_FILES);
 
-  const fetched = await Promise.all(
-    ranked.map(async (item): Promise<AnalyzedFile | null> => {
+  const rawHeaders: Record<string, string> = {
+    "User-Agent": "RepoLens-HackOdisha/1.0",
+  };
+  if (process.env.GITHUB_TOKEN) {
+    rawHeaders.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+
+  const tRawStart = performance.now();
+  const fetched: Array<AnalyzedFile | null> = new Array(ranked.length).fill(null);
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < ranked.length) {
+      const idx = cursor++;
+      const item = ranked[idx];
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), RAW_FETCH_TIMEOUT_MS);
       try {
         const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(defaultBranch)}/${item.path
           .split("/")
           .map(encodeURIComponent)
           .join("/")}`;
         const res = await fetch(rawUrl, {
-          headers: { "User-Agent": "RepoLens-HackOdisha/1.0" },
+          headers: rawHeaders,
           cache: "no-store",
+          signal: controller.signal,
         });
-        if (!res.ok) return null;
+        if (!res.ok) continue;
         const content = await res.text();
-        return {
+        fetched[idx] = {
           path: item.path,
           size: item.size,
           content: content.slice(0, MAX_FILE_CHARS),
           language: getLanguageFromPath(item.path),
         };
       } catch {
-        return null;
+        // timeout or network error for individual file
+      } finally {
+        clearTimeout(timer);
       }
-    })
-  );
+    }
+  }
+
+  const workerCount = Math.min(RAW_FETCH_CONCURRENCY, ranked.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  const rawMs = Math.round(performance.now() - tRawStart);
 
   // Enforce ~300k total character budget across all returned files
   const budgetedFiles: AnalyzedFile[] = [];
@@ -304,5 +339,6 @@ export async function fetchGitHubRepository(
     metadata,
     files: budgetedFiles,
     totalTreeFiles: blobs.length,
+    timings: { metaMs, treeMs, rawMs },
   };
 }

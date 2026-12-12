@@ -74,6 +74,7 @@ type ActiveTab = "graph" | "security" | "wiki" | "chat";
 export default function HomePage() {
   const [repoInput, setRepoInput] = useState("expressjs/express");
   const [loading, setLoading] = useState(false);
+  const [insightsLoading, setInsightsLoading] = useState(false);
   const [loadingStageIdx, setLoadingStageIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<RepoAnalysis | null>(null);
@@ -147,11 +148,56 @@ export default function HomePage() {
         },
       ]);
       setActiveTab("graph");
+      setLoading(false);
+
+      // Phase 2: fetch Prune AI insights asynchronously without blocking graph/findings
+      setInsightsLoading(true);
+      fetch("/api/insights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          metadata: data.metadata,
+          files: data.analyzedFiles.map(
+            (f: { path: string; language: string; lines: number }) => ({
+              path: f.path,
+              language: f.language,
+              lines: f.lines,
+            })
+          ),
+          findings: data.findings,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((insights) => {
+          if (!insights) return;
+          setAnalysis((prev) => {
+            if (!prev || prev.metadata.fullName !== data.metadata.fullName) {
+              return prev;
+            }
+            return {
+              ...prev,
+              architectureSummary: insights.architectureSummary,
+              wikiMarkdown: insights.wikiMarkdown,
+              pruneUsed: insights.pruneUsed,
+              pruneModel: insights.pruneModel,
+              graphExport: {
+                ...prev.graphExport,
+                summary: insights.architectureSummary,
+                wiki: insights.wikiMarkdown,
+              },
+            };
+          });
+        })
+        .catch(() => {
+          // keep static fallback on failure
+        })
+        .finally(() => {
+          setInsightsLoading(false);
+        });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to analyze repository."
       );
-    } finally {
       setLoading(false);
     }
   }
@@ -472,7 +518,9 @@ export default function HomePage() {
                   PRUNE GATEWAY
                 </span>
                 <span className="mt-1 text-xs font-mono text-[#FAFAFA] truncate">
-                  {analysis.pruneUsed
+                  {insightsLoading
+                    ? "Generating AI summary…"
+                    : analysis.pruneUsed
                     ? analysis.pruneModel
                     : "Static mode — Prune key not configured on server"}
                 </span>
@@ -666,7 +714,13 @@ export default function HomePage() {
 
             {activeTab === "wiki" && (
               <div className="rounded-[8px] border border-white/8 bg-[#111113] p-5 sm:p-8">
-                <div className="max-w-3xl">
+                <div className="max-w-3xl space-y-4">
+                  {insightsLoading && (
+                    <div className="rounded-[6px] border border-white/8 bg-[#0A0A0B] px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-mono text-[#A1A1AA]">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#A3E635] shrink-0" />
+                      <span>Generating AI summary via Prune…</span>
+                    </div>
+                  )}
                   <MarkdownView content={analysis.wikiMarkdown} />
                 </div>
               </div>
