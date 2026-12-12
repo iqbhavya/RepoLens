@@ -1,7 +1,13 @@
 import { AnalyzedFile, RepoMetadata, SecurityFinding } from "./types";
 
 const PRUNE_BASE_URL = "https://api.withprune.com/v1";
-const DEFAULT_PRUNE_MODEL = process.env.PRUNE_MODEL || "gemini-2.5-flash";
+
+function getPruneConfig(): { apiKey: string; model: string } {
+  return {
+    apiKey: (process.env.PRUNE_API_KEY || "").trim(),
+    model: (process.env.PRUNE_MODEL || "gemini-2.5-flash").trim(),
+  };
+}
 
 export interface PruneResult {
   architectureSummary: string;
@@ -11,25 +17,21 @@ export interface PruneResult {
 }
 
 export async function callPruneChat(
-  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
-  apiKey?: string,
-  model?: string
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>
 ): Promise<{ content: string; model: string }> {
-  const resolvedKey = (apiKey || process.env.PRUNE_API_KEY || "").trim();
-  if (!resolvedKey) {
+  const { apiKey, model } = getPruneConfig();
+  if (!apiKey) {
     throw new Error("NO_PRUNE_KEY");
   }
-
-  const chosenModel = (model || DEFAULT_PRUNE_MODEL).trim();
 
   const res = await fetch(`${PRUNE_BASE_URL}/chat/completions`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${resolvedKey}`,
+      Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: chosenModel,
+      model,
       messages,
       temperature: 0.2,
       max_tokens: 2500,
@@ -77,19 +79,17 @@ export async function callPruneChat(
       "unknown";
     const preview = JSON.stringify(data).slice(0, 350);
     throw new Error(
-      `Prune returned an empty response (model: ${chosenModel}, finish_reason: ${finishReason}). Raw shape: ${preview}`
+      `Prune returned an empty response (model: ${model}, finish_reason: ${finishReason}). Raw shape: ${preview}`
     );
   }
 
-  return { content, model: data?.model || chosenModel };
+  return { content, model: data?.model || model };
 }
 
 export async function generateRepoInsights(
   metadata: RepoMetadata,
   files: AnalyzedFile[],
-  findings: SecurityFinding[],
-  apiKey?: string,
-  model?: string
+  findings: SecurityFinding[]
 ): Promise<PruneResult> {
   const fileList = files
     .map((f) => `- ${f.path} (${f.language}, ${f.content.split(/\r?\n/).length} lines)`)
@@ -98,7 +98,7 @@ export async function generateRepoInsights(
   const findingSummary =
     findings.length > 0
       ? findings
-          .slice(0, 8)
+          .slice(0, 10)
           .map((f) => `- [${f.severity.toUpperCase()}] ${f.title} at ${f.file}:${f.line}`)
           .join("\n")
       : "No static security issues detected in the scanned files.";
@@ -111,7 +111,7 @@ export async function generateRepoInsights(
         } file(s).`
   }`;
 
-  const fallbackWiki = `# ${metadata.fullName} — Knowledge Graph Wiki
+  const fallbackWiki = `# ${metadata.fullName} — Architecture & Security Wiki
 
 ## Overview
 ${metadata.description}
@@ -123,8 +123,8 @@ ${fileList}
 ${findingSummary}
 `;
 
-  const resolvedKey = (apiKey || process.env.PRUNE_API_KEY || "").trim();
-  if (!resolvedKey) {
+  const { apiKey } = getPruneConfig();
+  if (!apiKey) {
     return {
       architectureSummary: fallbackSummary,
       wikiMarkdown: fallbackWiki,
@@ -141,26 +141,22 @@ Analyze this GitHub repository and produce a concise, high-signal markdown summa
 Repository: ${metadata.fullName} (${metadata.language})
 Description: ${metadata.description}
 Files analyzed:
-${fileList}
+${fileList.slice(0, 4000)}
 
 Static findings:
-${findingSummary}`;
+${findingSummary.slice(0, 2000)}`;
 
-    const result = await callPruneChat(
-      [
-        {
-          role: "system",
-          content: "Be concise, technical, and cite exact file paths from the provided list.",
-        },
-        { role: "user", content: prompt },
-      ],
-      resolvedKey,
-      model
-    );
+    const result = await callPruneChat([
+      {
+        role: "system",
+        content: "Be concise, technical, and cite only exact file paths from the provided list.",
+      },
+      { role: "user", content: prompt },
+    ]);
 
     return {
       architectureSummary: result.content,
-      wikiMarkdown: `# ${metadata.fullName} — Prune + Graphify Wiki\n\n${result.content}\n\n## Analyzed Files\n${fileList}`,
+      wikiMarkdown: `# ${metadata.fullName} — Architecture & Security Wiki\n\n${result.content}\n\n## Analyzed Files\n${fileList}`,
       usedPrune: true,
       model: result.model,
     };

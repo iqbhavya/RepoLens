@@ -11,7 +11,6 @@ import {
   MessageSquare,
   FileText,
   Network,
-  KeyRound,
   Send,
   Loader2,
   ExternalLink,
@@ -19,7 +18,6 @@ import {
   Sparkles,
   Copy,
   Check,
-  Lock,
 } from "lucide-react";
 import KnowledgeGraph from "@/components/KnowledgeGraph";
 import MarkdownView from "@/components/MarkdownView";
@@ -89,9 +87,6 @@ function SecurityGauge({ score }: { score: number }) {
 
 export default function HomePage() {
   const [repoInput, setRepoInput] = useState("expressjs/express");
-  const [pruneKey, setPruneKey] = useState("");
-  const [pruneModel, setPruneModel] = useState("");
-  const [showSettings, setShowSettings] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -138,8 +133,6 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           repoUrl: query,
-          pruneApiKey: pruneKey || undefined,
-          pruneModel: pruneModel || undefined,
         }),
       });
       const data = await res.json();
@@ -191,8 +184,10 @@ export default function HomePage() {
           summary: analysis.architectureSummary,
           findingsText,
           filesText,
-          pruneApiKey: pruneKey || undefined,
-          pruneModel: pruneModel || undefined,
+          files: analysis.analyzedFiles.map((f) => ({
+            path: f.path,
+            content: f.content,
+          })),
         }),
       });
       const data = await res.json();
@@ -247,7 +242,7 @@ export default function HomePage() {
                   RepoLens
                 </span>
                 <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                  Graphify · Prune · ArgosX
+                  Knowledge Graph · CWE Scanner · Prune AI
                 </span>
               </div>
               <p className="text-xs text-slate-400">
@@ -255,49 +250,7 @@ export default function HomePage() {
               </p>
             </div>
           </div>
-
-          <div className="flex items-center gap-2">
-            <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
-              <Lock className="w-3 h-3" />
-              ArgosX Hardened
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowSettings((s) => !s)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/90 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
-              {pruneKey ? "Prune Key Override Active" : "Prune Settings"}
-            </button>
-          </div>
         </div>
-
-        {showSettings && (
-          <div className="border-t border-slate-800 bg-slate-900/80 backdrop-blur">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center gap-3 text-xs">
-              <label className="flex items-center gap-2 flex-1 min-w-[240px]">
-                <span className="text-slate-300 shrink-0">Prune Key Override:</span>
-                <input
-                  type="password"
-                  value={pruneKey}
-                  onChange={(e) => setPruneKey(e.target.value)}
-                  placeholder="Optional (uses .env.local PRUNE_API_KEY by default)"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
-                />
-              </label>
-              <label className="flex items-center gap-2">
-                <span className="text-slate-300">Model Override:</span>
-                <input
-                  type="text"
-                  value={pruneModel}
-                  onChange={(e) => setPruneModel(e.target.value)}
-                  placeholder="From .env.local (e.g. gemini-2.5-flash)"
-                  className="w-60 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
-                />
-              </label>
-            </div>
-          </div>
-        )}
       </header>
 
       <main className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
@@ -311,9 +264,9 @@ export default function HomePage() {
             Turn any GitHub repo into a Knowledge Graph &amp; Security Audit
           </h1>
           <p className="text-sm sm:text-base text-slate-300 mt-2 max-w-2xl leading-relaxed">
-            Map module dependencies in Graphify format, detect high-risk
-            vulnerabilities (secrets, XSS, SQLi, command injection), and chat
-            with your codebase via Prune.
+            Map module dependencies as an interactive Knowledge Graph, detect
+            high-risk vulnerabilities (secrets, XSS, SQLi, command injection),
+            and chat with your codebase via the Prune AI Gateway.
           </p>
 
           <form
@@ -380,17 +333,17 @@ export default function HomePage() {
             <div className="rounded-2xl border border-slate-800/80 bg-slate-900/40 p-5">
               <Network className="w-6 h-6 text-indigo-400 mb-3" />
               <h3 className="text-sm font-semibold text-white">
-                Graphify Knowledge Graph
+                Knowledge Graph
               </h3>
               <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                 Visualizes entrypoints, API routes, configs, and import edges,
-                with one-click <code className="text-indigo-300">graphify/v1</code> JSON export.
+                with one-click <code className="text-indigo-300">repolens-graph/v1</code> JSON export.
               </p>
             </div>
             <div className="rounded-2xl border border-slate-800/80 bg-slate-900/40 p-5">
               <ShieldAlert className="w-6 h-6 text-rose-400 mb-3" />
               <h3 className="text-sm font-semibold text-white">
-                CWE Static Security Audit
+                CWE Security Scanner
               </h3>
               <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                 Flags hardcoded secrets, XSS sinks, SQL interpolation, shell
@@ -400,7 +353,7 @@ export default function HomePage() {
             <div className="rounded-2xl border border-slate-800/80 bg-slate-900/40 p-5">
               <Cpu className="w-6 h-6 text-sky-400 mb-3" />
               <h3 className="text-sm font-semibold text-white">
-                Prune Unified AI Q&amp;A
+                Prune AI Gateway
               </h3>
               <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                 Generates architecture wikis and answers deep codebase questions
@@ -470,7 +423,7 @@ export default function HomePage() {
 
               <div className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-5 flex flex-col justify-between">
                 <div className="text-xs text-slate-400 flex items-center justify-between">
-                  <span>AI Gateway (Prune)</span>
+                  <span>Prune AI Gateway</span>
                   <Cpu className="w-4 h-4 text-indigo-400" />
                 </div>
                 <div className="mt-2 flex items-center gap-2">
@@ -483,10 +436,10 @@ export default function HomePage() {
                     {analysis.pruneUsed ? "Live Prune AI" : "Static Mode"}
                   </span>
                 </div>
-                <div className="text-xs text-slate-400 mt-1 truncate font-mono">
+                <div className="text-xs text-slate-400 mt-1 truncate">
                   {analysis.pruneUsed
                     ? analysis.pruneModel
-                    : "Set PRUNE_API_KEY in .env.local"}
+                    : "Static mode — Prune key not configured on server"}
                 </div>
               </div>
             </div>
@@ -548,7 +501,7 @@ export default function HomePage() {
               <KnowledgeGraph
                 nodes={analysis.nodes}
                 edges={analysis.edges}
-                graphifyExport={analysis.graphifyExport}
+                graphExport={analysis.graphExport}
               />
             )}
 
